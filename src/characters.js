@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 
 // 6 зверьков: assets/raw/pN.png — один лист на персонажа, 2×2 состояния.
 export const CHARACTERS = [
@@ -18,12 +18,23 @@ export const CHARACTERS = [
  * Файл перечитывается перед каждым клипом — перезапуск бота не нужен.
  * Без записи персонаж выбирается хешем ID: случайно, но всегда один и тот же.
  */
+let pins = {};
+let lastMtime = null;
+
+// читаем файл только когда он меняется, а не на каждый вызов
 function readPins() {
+  let mtime = null;
   try {
-    return JSON.parse(readFileSync('characters.json', 'utf8'));
-  } catch {
-    return {};
+    mtime = statSync('characters.json').mtimeMs;
+    if (mtime === lastMtime) return pins;
+    pins = JSON.parse(readFileSync('characters.json', 'utf8'));
+    lastMtime = mtime;
+  } catch (err) {
+    if (mtime !== null && mtime !== lastMtime) console.warn('[characters] characters.json:', err.message);
+    lastMtime = mtime;
+    pins = {};
   }
+  return pins;
 }
 
 export function characterFor(userId) {

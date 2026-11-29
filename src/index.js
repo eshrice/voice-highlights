@@ -327,6 +327,11 @@ try {
   plays = JSON.parse(await readFile('mimic/plays.json', 'utf8'));
 } catch {}
 
+// подчищаем временные файлы прошлых запусков
+for (const f of await readdir('mimic').catch(() => [])) {
+  if (f.startsWith('.pitch-')) unlink(`mimic/${f}`).catch(() => {});
+}
+
 function savePlays() {
   writeFile('mimic/plays.json', JSON.stringify(plays)).catch(() => {});
 }
@@ -375,7 +380,9 @@ async function mimicSay(onlyUserId = null) {
   resource.volume?.setVolume(0.5);
   player.play(resource);
   if (playFile !== file) {
-    player.once(AudioPlayerStatus.Idle, () => unlink(playFile).catch(() => {}));
+    const cleanup = () => unlink(playFile).catch(() => {});
+    player.once(AudioPlayerStatus.Idle, cleanup);
+    player.once('error', cleanup);
   }
   plays[userId] = (plays[userId] ?? 0) + 1;
   savePlays();

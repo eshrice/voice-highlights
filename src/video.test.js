@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import ffmpegPath from 'ffmpeg-static';
 import { renderClip } from './video.js';
 
 test('рендер клипа: мультяшные персонажи + аудио в mp4', async () => {
@@ -28,6 +30,13 @@ test('рендер клипа: мультяшные персонажи + ауд�
 
     const size = readFileSync(out).length;
     assert.ok(size > 5000, `mp4 создан (${size} байт)`);
+
+    // проверяем не только что файл есть, но и что внутри 1 секунда h264 + звук
+    const probe = spawnSync(ffmpegPath, ['-hide_banner', '-i', out], { encoding: 'utf8' });
+    const info = probe.stderr || '';
+    assert.match(info, /Duration: 00:00:01\./, `длительность не 1 сек:\n${info}`);
+    assert.match(info, /Video: h264/);
+    assert.match(info, /Audio: aac/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

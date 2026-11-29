@@ -12,6 +12,7 @@ import { pcmSeconds, preparePhrase, pickWeighted } from './phrase.js';
 import { characterFor } from './characters.js';
 import { fillSlot, speechPeriods } from './mixer.js';
 import { renderClip } from './video.js';
+import { askSettings } from './setup.js';
 
 const RATE = 48_000;
 const FRAME = 960; // 20 мс звука
@@ -31,6 +32,7 @@ const cfg = {
   cooldown: num('CLIP_COOLDOWN_SEC', 20),
   threshold: num('SCREAM_THRESHOLD', 0.07),
   minMs: num('SCREAM_MIN_MS', 400),
+  clips: process.env.CLIPS_ENABLED !== '0',
 };
 
 // мимик: иногда бот повторяет чью-то фразу из канала
@@ -39,6 +41,8 @@ const mimic = {
   minMs: num('MIMIC_MIN_MIN', 2.3) * 60_000,
   maxMs: num('MIMIC_MAX_MIN', 5) * 60_000,
   maxSec: 4,
+  pitch: num('MIMIC_PITCH', 1), // 1 = как в оригинале
+  spread: num('MIMIC_PITCH_SPREAD', 0.2), // ± к тону; 0 = всегда одинаково
 };
 
 const debug = process.env.DEBUG === '1';
@@ -47,6 +51,22 @@ if (!cfg.token || !cfg.voiceChannel) {
   console.error('Заполни .env: нужны DISCORD_TOKEN и VOICE_CHANNEL_ID');
   process.exit(1);
 }
+
+// меню при запуске: Enter на любой вопрос = стандартный режим из .env
+const menu = await askSettings({
+  clips: cfg.clips,
+  mimic: mimic.on,
+  pitch: mimic.pitch,
+  spread: mimic.spread,
+  minMin: mimic.minMs / 60_000,
+  maxMin: mimic.maxMs / 60_000,
+});
+cfg.clips = menu.clips;
+mimic.on = menu.mimic;
+mimic.pitch = Math.min(2, Math.max(0.5, menu.pitch));
+mimic.spread = Math.min(1, Math.max(0, menu.spread));
+mimic.minMs = Math.max(1000, menu.minMin * 60_000);
+mimic.maxMs = Math.max(mimic.minMs, menu.maxMin * 60_000);
 
 const detector = new ScreamDetector({
   threshold: cfg.threshold,
@@ -67,6 +87,7 @@ const queues = new Map();
 const started = performance.now();
 let created = 1;
 setInterval(() => {
+  if (!cfg.clips) return; // клипы выключены — кольцевой буфер не нужен
   const want = Math.floor((performance.now() - started) / 20) + 1;
   for (; created < want; created++) {
     const slot = newSlot();
@@ -131,7 +152,7 @@ let pendingAt = 0;
 let lastLoudAt = performance.now();
 
 async function capture(postSec = cfg.post) {
-  if (saving) return;
+  if (!cfg.clips || saving) return;
   saving = true;
   try {
     const slots = ring.slice(-Math.min(Math.round((cfg.pre + postSec) * PER_SEC), ring.length));
@@ -338,16 +359,16 @@ async function mimicSay(onlyUserId = null) {
   const userId = name.split('-')[0];
   const file = `mimic/${name}`;
 
-  // случайно выше или ниже — чтобы звучало забавнее
-  const ratio = Math.random() < 0.5
-    ? 0.68 + Math.random() * 0.18
-    : 1.28 + Math.random() * 0.30;
+  // тон = база ± разброс; 1 и 0 — играем запись как есть, без перекодирования
+  const ratio = mimic.pitch + (Math.random() * 2 - 1) * mimic.spread;
 
   let playFile = file;
-  try {
-    playFile = await pitchShift(file, ratio);
-  } catch (err) {
-    console.error('[mimic] не сменил тон:', err.message);
+  if (Math.abs(ratio - 1) > 0.01) {
+    try {
+      playFile = await pitchShift(file, ratio);
+    } catch (err) {
+      console.error('[mimic] не сменил тон:', err.message);
+    }
   }
 
   const resource = createAudioResource(playFile, { inputType: StreamType.OggOpus, inlineVolume: true });
@@ -358,7 +379,7 @@ async function mimicSay(onlyUserId = null) {
   }
   plays[userId] = (plays[userId] ?? 0) + 1;
   savePlays();
-  console.log('[mimic]', name, ratio < 1 ? 'ниже' : 'выше', ratio.toFixed(2));
+  console.log('[mimic]', name, Math.abs(ratio - 1) > 0.01 ? `${ratio < 1 ? 'ниже' : 'выше'} ${ratio.toFixed(2)}` : 'как есть');
   return null;
 }
 
@@ -457,9 +478,12 @@ const client = new Client({
 
 client.once('clientReady', () => {
   console.log(`[bot] ${client.user.tag} слушает канал ${cfg.voiceChannel}`);
+  console.log(cfg.clips ? '[clip] запись включена' : '[clip] запись выключена');
   if (mimic.on) {
-    console.log('[mimic] включён');
+    console.log(`[mimic] включён, тон ${mimic.pitch} ±${mimic.spread}`);
     scheduleMimic();
+  } else {
+    console.log('[mimic] выключен');
   }
   if (process.env.TEST_CLIP === '1') setTimeout(capture, 10_000);
   startJoin();

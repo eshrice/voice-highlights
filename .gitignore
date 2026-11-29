@@ -1,0 +1,11 @@
+node_modules/
+.env
+clips/
+mimic/
+*.log
+
+# личное — не для публикации
+characters.json
+randoms/
+preview/*.mp4
+/*.png

@@ -205,7 +205,7 @@ async function capture(postSec = cfg.post) {
     const file = `clips/${new Date().toISOString().replace(/[:.]/g, '-')}.mp4`;
     await renderClip({ pcm, file, speakers, dur });
 
-    console.log('[clip]', file, `${speakers.length} в кадре:`, speakers.map((s) => s.name).join(', '));
+    console.log('[clip]', file, `${dur.toFixed(1)}с,`, `${speakers.length} в кадре:`, speakers.map((s) => s.name).join(', '));
   } catch (err) {
     console.error('[clip]', err.message);
   } finally {
@@ -290,6 +290,10 @@ function listen(connection) {
     mkdir('mimic', { recursive: true })
       .then(() => encodeOgg(pcm, tmp))
       .then(() => rename(tmp, file))
+      .then(() => {
+        const who = client.users.cache.get(userId)?.username ?? userId;
+        console.log('[mimic] записал', who, `${pcmSeconds(pcm.length).toFixed(1)}с ->`, file);
+      })
       .catch((err) => {
         console.error('[mimic] не сохранил фразу:', err.message);
         return unlink(tmp).catch(() => {});
@@ -393,14 +397,23 @@ async function mimicSay(onlyUserId = null) {
 let nextMimicAt = 0;
 let lineLen = 0;
 
+const stamp = () => new Date().toLocaleTimeString('ru-RU', { hour12: false });
+
 // таймер обновляем в одной строке; перед обычными логами её стираем
 const baseLog = console.log.bind(console);
+const baseError = console.error.bind(console);
+function clearCountdown() {
+  if (!lineLen) return;
+  process.stdout.write(`\r${' '.repeat(lineLen)}\r`);
+  lineLen = 0;
+}
 console.log = (...args) => {
-  if (lineLen) {
-    process.stdout.write(`\r${' '.repeat(lineLen)}\r`);
-    lineLen = 0;
-  }
-  baseLog(...args);
+  clearCountdown();
+  baseLog(`[${stamp()}]`, ...args);
+};
+console.error = (...args) => {
+  clearCountdown();
+  baseError(`[${stamp()}]`, ...args);
 };
 
 function showCountdown(text) {

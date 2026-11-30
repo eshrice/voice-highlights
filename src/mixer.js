@@ -1,4 +1,4 @@
-// Общий таймлайн звука: у каждого человека своя очередь декодированного PCM.
+﻿// Общий таймлайн звука: у каждого человека своя очередь декодированного PCM.
 // За один 20-мс слот берём не больше одного куска на человека — даже если пачка
 // пакетов пришла разом. Иначе звук сжимается и в клипе слышны дёрганья.
 export function mixInto(pcm, chunk, gain = 1) {
@@ -7,6 +7,18 @@ export function mixInto(pcm, chunk, gain = 1) {
     const v = pcm[i] + Math.round(chunk.readInt16LE(i << 1) * gain);
     pcm[i] = v < -32768 ? -32768 : v > 32767 ? 32767 : v;
   }
+}
+
+// На каждого человека свой пик речи и свой гейт: крикун не перекрывает
+// остальных, и несколько человек могут говорить одновременно.
+const states = new WeakMap(); // queues -> Map(userId -> { peak, gate })
+
+function stateFor(queues, userId) {
+  let byUser = states.get(queues);
+  if (!byUser) states.set(queues, (byUser = new Map()));
+  let s = byUser.get(userId);
+  if (!s) byUser.set(userId, (s = { peak: 0, gate: 0 }));
+  return s;
 }
 
 /**
@@ -25,10 +37,15 @@ export function fillSlot(pcm, queues, slotBytes, levels) {
     }
     const rms = Math.sqrt(sum / n) / 32768;
     if (levels) levels.set(userId, rms);
-    // микрофоны у людей разной громкости: тихих подтягиваем, громких не трогаем,
-    // иначе в клипе слышно только самых орущих
-    const gain = rms > 0.001 && rms < 0.045 ? Math.min(16, 0.045 / rms) : 1;
-    mixInto(pcm, chunk, gain);
+
+    const s = stateFor(queues, userId);
+    s.peak = Math.max(rms, s.peak * 0.9995); // пик речи, спадает ~40 с
+    // гасим только почти-тишину: порог от своего пика, но очень низкий,
+    // чтобы собственная тихая речь после крика не пропадала
+    s.gate = rms >= Math.max(0.0008, s.peak * 0.02) ? 1 : s.gate * 0.7;
+    // всех тянем к одному уровню: тихий микрофон поднимаем, крикуна приглушаем
+    const gain = s.peak > 0.003 ? Math.min(8, Math.max(0.3, 0.1 / s.peak)) : 1;
+    mixInto(pcm, chunk, gain * s.gate);
     queues.set(userId, q.subarray(slotBytes));
   }
 }
@@ -61,39 +78,4 @@ export function speechPeriods(levels, {
   }
   flush();
   return periods;
-}
-
-/**
- * Гасит тишину и фоновый шум между фразами, чтобы в клипе не шипело.
- * Открывается мгновенно (не съедает начало слова), закрывается за ~120 мс.
- */
-export function gateQuiet(pcm, { frameBytes = 960 * 4, ratio = 0.12, minLevel = 0.0006 } = {}) {
-  const frames = Math.floor(pcm.length / frameBytes);
-  if (!frames) return pcm;
-  const samples = frameBytes >> 1;
-  const rms = new Float32Array(frames);
-  let peak = 0;
-  for (let f = 0; f < frames; f++) {
-    const base = f * frameBytes;
-    let sum = 0;
-    for (let i = 0; i < samples; i++) {
-      const v = pcm.readInt16LE(base + (i << 1));
-      sum += v * v;
-    }
-    rms[f] = Math.sqrt(sum / samples) / 32768;
-    if (rms[f] > peak) peak = rms[f];
-  }
-
-  const thr = Math.max(minLevel, peak * ratio);
-  let gain = 0;
-  for (let f = 0; f < frames; f++) {
-    gain = rms[f] >= thr ? 1 : gain * 0.7;
-    if (gain >= 0.999) continue;
-    const base = f * frameBytes;
-    for (let i = 0; i < samples; i++) {
-      const at = base + (i << 1);
-      pcm.writeInt16LE(Math.round(pcm.readInt16LE(at) * gain), at);
-    }
-  }
-  return pcm;
 }

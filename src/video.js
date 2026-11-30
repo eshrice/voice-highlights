@@ -3,7 +3,6 @@ import { readFile, writeFile, unlink, readdir } from 'node:fs/promises';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import ffmpegPath from 'ffmpeg-static';
 import { drawCreature, loadSprite } from './sprites.js';
-import { gateQuiet } from './mixer.js';
 
 const W = 1280;
 const H = 720;
@@ -221,7 +220,6 @@ export function bubbleText(ctx, text, x, y, size, alpha = 1, color = '#2b2230') 
  * speakers: [{ name, char: индекс, periods: [[сек, сек], ...], levels: Float32Array }]
  */
 export async function renderClip({ pcm, file, speakers, dur }) {
-  gateQuiet(pcm);
   await writeFile(`${file}.wav`, wav(pcm));
   try {
     const sofa = await getSofa();

@@ -49,7 +49,7 @@ export async function askSettings(def, { input = process.stdin, output = process
       spread = Math.min(1, Math.max(0,
         numOr(await ask(`Разброс тональности ± (0 = всегда одинаково) [${def.spread}] `), def.spread)));
       [minMin, maxMin] = parseRange(
-        await ask(`Интервал между звуками, мин (например 2.3-5) [${def.minMin}-${def.maxMin}] `),
+        await ask(`Интервал между звуками, мин (например 2-3) [${def.minMin}-${def.maxMin}] `),
         def.minMin, def.maxMin,
       );
     }

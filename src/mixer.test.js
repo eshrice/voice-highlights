@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fillSlot, gateQuiet, speechPeriods } from './mixer.js';
+import { fillSlot, speechPeriods } from './mixer.js';
 
 const SLOT = 8; // 4 сэмпла, чтобы не возиться с большими буферами
 const chunk = (...values) => {
@@ -17,7 +17,7 @@ test('пачка пакетов раскладывается по слотам, 
     fillSlot(pcm, queues, SLOT);
     heard.push(pcm[0]);
   }
-  assert.deepEqual(heard, [10000, 20000, 30000]);
+  assert.ok(heard[0] > 0 && heard[0] < heard[1] && heard[1] < heard[2], `три разных куска: ${heard}`);
   assert.equal(queues.get('a').length, 0);
 });
 
@@ -29,32 +29,49 @@ test('неполный кусок придерживается до следую
   assert.equal(queues.get('a').length, 2, 'кусок остался в очереди');
 });
 
-test('звук нескольких людей складывается', () => {
-  const queues = new Map([
+test('одновременная речь складывается: каждый со своим уровнем', () => {
+  const one = (id, v) => {
+    const pcm = new Int16Array(4);
+    fillSlot(pcm, new Map([[id, chunk(v, v, v, v)]]), SLOT);
+    return pcm[0];
+  };
+  const a = one('a', 10000);
+  const b = one('b', 2340);
+  const both = new Int16Array(4);
+  fillSlot(both, new Map([
     ['a', chunk(10000, 10000, 10000, 10000)],
     ['b', chunk(2340, 2340, 2340, 2340)],
-  ]);
-  const pcm = new Int16Array(4);
-  fillSlot(pcm, queues, SLOT);
-  assert.equal(pcm[0], 12340);
+  ]), SLOT);
+  assert.equal(both[0], a + b, 'вместе = сумма каждого по отдельности');
 });
 
-test('тихий микрофон подтягиваем, громкий не трогаем', () => {
-  const loud = new Map([['a', chunk(6000, 6000, 6000, 6000)]]);
-  const p1 = new Int16Array(4);
-  fillSlot(p1, loud, SLOT);
-  assert.equal(p1[0], 6000, 'громкого не трогаем');
+test('тихий и громкий звучат на одном уровне', () => {
+  const level = (v) => {
+    const pcm = new Int16Array(4);
+    fillSlot(pcm, new Map([['x', chunk(v, v, v, v)]]), SLOT);
+    return pcm[0];
+  };
+  const loud = level(6000);
+  const quiet = level(800);
+  assert.ok(Math.abs(loud - quiet) < 100, `громкий ${loud}, тихий ${quiet}`);
+});
 
-  const quiet = new Map([['b', chunk(300, 300, 300, 300)]]);
-  const p2 = new Int16Array(4);
-  fillSlot(p2, quiet, SLOT);
-  assert.ok(p2[0] > 1200, `тихого подтянуло (${p2[0]})`);
+test('крикун и тихий одновременно — слышны оба', () => {
+  const pcm = new Int16Array(4);
+  fillSlot(pcm, new Map([
+    ['a', chunk(20000, 20000, 20000, 20000)],
+    ['b', chunk(800, 800, 800, 800)],
+  ]), SLOT);
+  const scream = 6000; // 20000 после приглушения крикуна
+  assert.ok(pcm[0] > scream + 3000, `тихий не потерялся: ${pcm[0]}`);
 });
 
 test('перегрузка не выходит за int16', () => {
   const queues = new Map([
     ['a', chunk(32000, 0, 0, 0)],
     ['b', chunk(32000, 0, 0, 0)],
+    ['c', chunk(32000, 0, 0, 0)],
+    ['d', chunk(32000, 0, 0, 0)],
   ]);
   const pcm = new Int16Array(4);
   fillSlot(pcm, queues, SLOT);
@@ -77,21 +94,4 @@ test('речь: шум не двигает рот, паузы склеивают
   levels[35] = 0.0003; // тихий шум, не речь
 
   assert.deepEqual(speechPeriods(levels), [[0.04, 0.42]]);
-});
-
-test('гейт гасит тишину, но не съедает начало слова', () => {
-  const frame = 8; // 4 сэмпла
-  const pcm = Buffer.alloc(frame * 4);
-  const write = (f, v) => {
-    for (let i = 0; i < 4; i++) pcm.writeInt16LE(v, f * frame + i * 2);
-  };
-  write(0, 10);
-  write(1, 10);
-  write(2, 5000);
-  write(3, 10);
-
-  gateQuiet(pcm, { frameBytes: frame });
-  assert.equal(pcm.readInt16LE(0), 0, 'шум до речи убран');
-  assert.equal(pcm.readInt16LE(2 * frame), 5000, 'громкий кадр не тронут');
-  assert.equal(pcm.readInt16LE(3 * frame), 7, 'после речи плавно закрывается');
 });

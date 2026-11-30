@@ -38,8 +38,8 @@ const cfg = {
 // мимик: иногда бот повторяет чью-то фразу из канала
 const mimic = {
   on: process.env.MIMIC_ENABLED === '1',
-  minMs: num('MIMIC_MIN_MIN', 2.3) * 60_000,
-  maxMs: num('MIMIC_MAX_MIN', 5) * 60_000,
+  minMs: num('MIMIC_MIN_MIN', 2) * 60_000,
+  maxMs: num('MIMIC_MAX_MIN', 3) * 60_000,
   maxSec: 4,
   pitch: num('MIMIC_PITCH', 1), // 1 = как в оригинале
   spread: num('MIMIC_PITCH_SPREAD', 0.2), // ± к тону; 0 = всегда одинаково
@@ -248,8 +248,21 @@ function listen(connection) {
     });
     const decoder = new prism.opus.Decoder({ rate: RATE, channels: CH, frameSize: FRAME });
     let firstChunk = true;
-    opus.on('error', (err) => console.error('[rx] поток', err.message));
-    decoder.on('error', (err) => console.error('[rx] декодер', err.message));
+    // битый поток не должен навсегда оставить человека без звука:
+    // забываем подписку, чтобы на следующей фразе создать её заново
+    const drop = () => {
+      if (subs.get(userId) === opus) subs.delete(userId);
+      opus.destroy();
+      decoder.destroy();
+    };
+    opus.on('error', (err) => {
+      console.error('[rx] поток', err.message);
+      drop();
+    });
+    decoder.on('error', (err) => {
+      console.error('[rx] декодер', err.message);
+      drop();
+    });
     opus.on('data', (pkt) => {
       rxPackets++;
       rxBytes += pkt.length;

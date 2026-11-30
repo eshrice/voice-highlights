@@ -41,3 +41,47 @@ test('рендер клипа: мультяшные персонажи + ауд�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('клип с фразой бота: его голос слышен на своём месте', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'clip-bot-'));
+  try {
+    const pcm = Buffer.alloc(48_000 * 4); // 1 сек тишины в канале
+    const botPcm = Buffer.alloc(24_000 * 4); // 0.5 сек фразы
+    for (let i = 0; i < 24_000; i++) {
+      const v = Math.round(Math.sin((i / 48000) * 2 * Math.PI * 440) * 12_000);
+      botPcm.writeInt16LE(v, i * 4);
+      botPcm.writeInt16LE(v, i * 4 + 2);
+    }
+
+    const out = join(dir, 'bot.mp4');
+    await renderClip({
+      pcm,
+      file: out,
+      dur: 1,
+      speakers: [{ name: 'тест', char: 0, periods: [[0.1, 0.9]] }],
+      bot: { pcm: botPcm, at: 0.25, dur: 0.5 },
+    });
+
+    const raw = spawnSync(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-i', out,
+      '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1',
+    ], { maxBuffer: 1 << 24 }).stdout;
+    const rms = (from, to) => {
+      let sum = 0;
+      let n = 0;
+      for (let i = Math.floor(from * 192_000); i < Math.floor(to * 192_000); i += 2) {
+        const v = raw.readInt16LE(i);
+        sum += v * v;
+        n++;
+      }
+      return Math.sqrt(sum / n) / 32768;
+    };
+    const before = rms(0, 0.2);
+    const during = rms(0.3, 0.7);
+    const after = rms(0.8, 1);
+    assert.ok(during > before * 5, `до фразы тихо (${before}), во время громко (${during})`);
+    assert.ok(during > after * 5, `после фразы тихо (${after}), во время громко (${during})`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

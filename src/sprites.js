@@ -30,29 +30,41 @@ function alphaBox(data, stride, ox, oy, tw, th) {
 }
 
 export async function loadSprite(index) {
-  if (cache.has(index)) return cache.get(index);
-  const job = (async () => {
-    const img = await loadImage(await readFile(`assets/raw/p${index}.png`));
-    const full = createCanvas(img.width, img.height);
-    const fctx = full.getContext('2d');
-    fctx.drawImage(img, 0, 0);
-    const { data } = fctx.getImageData(0, 0, img.width, img.height);
-
-    const tw = Math.floor(img.width / 2);
-    const th = Math.floor(img.height / 2);
-    const states = {};
-    for (const name of STATES) {
-      const [cx, cy] = TILE[name];
-      const box = alphaBox(data, img.width, cx * tw, cy * th, tw, th);
-      const w = Math.round((box.w * TARGET_H) / box.h);
-      const c = createCanvas(w, TARGET_H);
-      c.getContext('2d').drawImage(full, box.x, box.y, box.w, box.h, 0, 0, w, TARGET_H);
-      states[name] = c;
-    }
-    return { states, w: states.idle.width, h: TARGET_H };
-  })();
-  cache.set(index, job);
+  const key = index;
+  if (cache.has(key)) return cache.get(key);
+  const job = loadSheet(`assets/raw/p${index}.png`);
+  cache.set(key, job);
   return job;
+}
+
+/** бот: отдельный лист assets/raw/bot.png, те же 2×2 состояния */
+export function loadBotSprite() {
+  const key = 'bot';
+  if (cache.has(key)) return cache.get(key);
+  const job = loadSheet('assets/raw/bot.png');
+  cache.set(key, job);
+  return job;
+}
+
+async function loadSheet(path) {
+  const img = await loadImage(await readFile(path));
+  const full = createCanvas(img.width, img.height);
+  const fctx = full.getContext('2d');
+  fctx.drawImage(img, 0, 0);
+  const { data } = fctx.getImageData(0, 0, img.width, img.height);
+
+  const tw = Math.floor(img.width / 2);
+  const th = Math.floor(img.height / 2);
+  const states = {};
+  for (const name of STATES) {
+    const [cx, cy] = TILE[name];
+    const box = alphaBox(data, img.width, cx * tw, cy * th, tw, th);
+    const w = Math.round((box.w * TARGET_H) / box.h);
+    const c = createCanvas(w, TARGET_H);
+    c.getContext('2d').drawImage(full, box.x, box.y, box.w, box.h, 0, 0, w, TARGET_H);
+    states[name] = c;
+  }
+  return { states, w: states.idle.width, h: TARGET_H };
 }
 
 /**

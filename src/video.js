@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFile, writeFile, unlink, readdir } from 'node:fs/promises';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import ffmpegPath from 'ffmpeg-static';
-import { drawCreature, loadSprite } from './sprites.js';
+import { drawCreature, loadSprite, loadBotSprite } from './sprites.js';
 
 const W = 1280;
 const H = 720;
@@ -23,11 +23,26 @@ const ARM_LEFT = 150;
 const ARM_RIGHT = 1110;
 const ARM_Y = 405;
 
+// бот сидит на спинке дивана по центру, за зверьками
+const BOT_X = 640;
+const BOT_BOTTOM = 252;
+const BOT_H = 190;
+
 // микрофоны у людей тихие — поднимаем клип до слышимого уровня, но не больше +24 дБ
 function gainDb(pcm) {
   let peak = 1;
   for (let i = 0; i < pcm.length; i += 2) peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)));
   return Math.min(24, 20 * Math.log10(16_384 / peak));
+}
+
+/** подмешивает готовый PCM бота в клип с указанной секунды (volume 0.5, как играет плеер) */
+function mixAt(pcm, chunk, atSec, gain) {
+  const start = Math.round(atSec * 48_000) * 4; // stereo s16: 4 байта на кадр
+  const n = Math.min(chunk.length, pcm.length - start);
+  for (let i = 0; i < n; i += 2) {
+    const v = pcm.readInt16LE(start + i) + Math.round(chunk.readInt16LE(i) * gain);
+    pcm.writeInt16LE(v < -32768 ? -32768 : v > 32767 ? 32767 : v, start + i);
+  }
 }
 
 function wav(pcm) {
@@ -218,12 +233,18 @@ export function bubbleText(ctx, text, x, y, size, alpha = 1, color = '#2b2230') 
 /**
  * Рендерит клип в mp4: комната с диваном, зверьки, аудио.
  * speakers: [{ name, char: индекс, periods: [[сек, сек], ...], levels: Float32Array }]
+ * bot: { pcm, at, dur } — фраза мимика: звук и тайминг, чтобы бот сказал её в клипе
  */
-export async function renderClip({ pcm, file, speakers, dur }) {
+export async function renderClip({ pcm, file, speakers, dur, bot }) {
+  if (bot?.pcm?.length) mixAt(pcm, bot.pcm, bot.at ?? 0, 0.5);
   await writeFile(`${file}.wav`, wav(pcm));
   try {
     const sofa = await getSofa();
     const randoms = await loadRandoms();
+    const botSprite = bot ? await loadBotSprite().catch((err) => {
+      console.error('[video] спрайт бота', err.message);
+      return null;
+    }) : null;
     const list = speakers.slice(0, 6).map((s, i) => ({
       name: s.name,
       char: s.char ?? 0,
@@ -333,6 +354,25 @@ export async function renderClip({ pcm, file, speakers, dur }) {
 
       drawRoom(ctx);
       drawSofa(ctx, sofa);
+
+      // бот на спинке: говорит свою фразу, потом удивляется реакции
+      if (botSprite) {
+        const talking = t >= bot.at && t <= bot.at + bot.dur;
+        const after = t - (bot.at + bot.dur);
+        const blink = (t + 1.3) % 4.2 < 0.14;
+        const state = talking
+          ? (blink ? 'talkBlink' : 'talk')
+          : (after >= 0 && after < 1.2 ? 'talkBlink' : (blink ? 'blink' : 'idle'));
+        const bob = talking ? Math.abs(Math.sin(t * 9)) * 2.5 : Math.sin(t * 2) * 1.5;
+        drawCreature(ctx, botSprite, {
+          x: BOT_X,
+          y: BOT_BOTTOM + bob,
+          height: BOT_H,
+          state,
+          flip: 1,
+          tilt: talking ? Math.sin(t * 1.7) * 0.015 : 0,
+        });
+      }
 
       for (const i of drawOrder) {
         const s = shown[i];

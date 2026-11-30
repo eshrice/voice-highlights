@@ -45,6 +45,9 @@ const mimic = {
   spread: num('MIMIC_PITCH_SPREAD', 0.2), // ± к тону; 0 = всегда одинаково
 };
 
+// сколько секунд реакции записываем после фразы мимика
+const MIMIC_REACTION_SEC = 5;
+
 const debug = process.env.DEBUG === '1';
 
 if (!cfg.token || !cfg.voiceChannel) {
@@ -104,7 +107,8 @@ setInterval(() => {
     slot.rms = Math.sqrt(sum / slot.pcm.length) / 32768;
     if (slot.rms > cfg.threshold) lastLoudAt = performance.now();
     peak = Math.max(peak, slot.rms);
-    if (detector.push(slot.rms, performance.now())) {
+    // пока пишем реакцию на фразу, обычный клип по крику не начинаем
+    if (detector.push(slot.rms, performance.now()) && !mimicClipUntil) {
       console.log('[clip] триггер, громкость', slot.rms.toFixed(3));
       if (!pendingAt) {
         pendingAt = performance.now();
@@ -150,8 +154,9 @@ let rxPeak = 0;
 let saving = false;
 let pendingAt = 0;
 let lastLoudAt = performance.now();
+let mimicClipUntil = 0;
 
-async function capture(postSec = cfg.post) {
+async function capture(postSec = cfg.post, bot = null) {
   if (!cfg.clips || saving) return;
   saving = true;
   try {
@@ -203,9 +208,10 @@ async function capture(postSec = cfg.post) {
 
     await mkdir('clips', { recursive: true });
     const file = `clips/${new Date().toISOString().replace(/[:.]/g, '-')}.mp4`;
-    await renderClip({ pcm, file, speakers, dur });
+    await renderClip({ pcm, file, speakers, dur, bot });
 
-    console.log('[clip]', file, `${dur.toFixed(1)}с,`, `${speakers.length} в кадре:`, speakers.map((s) => s.name).join(', '));
+    console.log('[clip]', bot ? 'реакция на фразу,' : '', file, `${dur.toFixed(1)}с,`,
+      `${speakers.length} в кадре:`, speakers.map((s) => s.name).join(', '));
   } catch (err) {
     console.error('[clip]', err.message);
   } finally {
@@ -232,6 +238,32 @@ function encodeOgg(pcm, file) {
     ff.stdin.on('error', () => {});
     ff.stdin.end(pcm);
   });
+}
+
+function decodePcm(file) {
+  return new Promise((resolve, reject) => {
+    const ff = spawn(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error', '-i', file,
+      '-f', 's16le', '-ar', String(RATE), '-ac', String(CH), 'pipe:1',
+    ]);
+    const chunks = [];
+    ff.stdout.on('data', (c) => chunks.push(c));
+    ff.on('error', reject);
+    ff.on('close', (code) => (code ? reject(new Error(`ffmpeg код ${code}`)) : resolve(Buffer.concat(chunks))));
+  });
+}
+
+/** пишет клип-реакцию: фраза бота в начале, дальше как отвечают люди */
+async function recordMimicClip(botPcm, phraseSec) {
+  const total = phraseSec + MIMIC_REACTION_SEC;
+  mimicClipUntil = performance.now() + total * 1000;
+  pendingAt = 0;
+  try {
+    await new Promise((resolve) => setTimeout(resolve, total * 1000));
+    await capture(total, { pcm: botPcm, at: cfg.pre, dur: phraseSec });
+  } finally {
+    mimicClipUntil = 0;
+  }
 }
 
 const subs = new Map();
@@ -393,9 +425,19 @@ async function mimicSay(onlyUserId = null) {
     }
   }
 
+  // звук фразы нужен для клипа-реакции: бот не слышит сам себя в войсе
+  const botPcm = cfg.clips ? await decodePcm(playFile).catch((err) => {
+    console.error('[mimic] не декодировал фразу для клипа:', err.message);
+    return null;
+  }) : null;
+
   const resource = createAudioResource(playFile, { inputType: StreamType.OggOpus, inlineVolume: true });
   resource.volume?.setVolume(0.5);
   player.play(resource);
+  if (botPcm?.length) {
+    recordMimicClip(botPcm, botPcm.length / (RATE * CH * 2))
+      .catch((err) => console.error('[clip]', err.message));
+  }
   if (playFile !== file) {
     const cleanup = () => unlink(playFile).catch(() => {});
     player.once(AudioPlayerStatus.Idle, cleanup);
